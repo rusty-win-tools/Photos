@@ -15,7 +15,7 @@ public sealed partial class MainWindow
 {
     private readonly TextBlock tableStatus = Caption("Add photos to start a review.");
     private readonly TextBlock keepTotal = Label("No keepers yet");
-    private readonly ProgressBar reviewProgress = new();
+    private readonly ProgressBar reviewProgress = new() { Visibility = Visibility.Collapsed, VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock issueCount = Label("No issues reported.");
     private readonly Dictionary<int, string> previewErrors = [];
     private readonly TextBlock previewIssues = Wrapped("");
@@ -28,7 +28,6 @@ public sealed partial class MainWindow
         VerticalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled
     };
     private int stripRevision, stripStart = -1;
-    private Grid? comparison;
 
     private static bool OnLocalDrive(string path) => path.Length >= 3 && char.IsAsciiLetter(path[0]) &&
         path[1] == ':' && path[2] == '\\' && !path.AsSpan(2).Contains(':') &&
@@ -279,28 +278,39 @@ public sealed partial class MainWindow
     private void BuildActivity()
     {
         activity.Text = "Nothing imported yet.";
+        issues.Visibility = Visibility.Collapsed;
         issues.IsTextSelectionEnabled = previewIssues.IsTextSelectionEnabled = true;
+        var failures = RustyUi.Inset(new StackPanel { Spacing = 6, Children = { Label("Preview issues"), previewIssues } });
+        failures.Visibility = Visibility.Collapsed;
+        previewIssues.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) =>
+            failures.Visibility = ShowIf(previewIssues.Text.Length > 0));
         var last = new StackPanel { Spacing = 8, Children =
         {
-            Heading("Last task"), activity, issueCount, issues, previewIssues,
+            RustyUi.Cells((Heading("Last task"), 1), (issueCount, 1.5)), activity, issues, failures,
             Wrapped("Check source permissions and free space. If a photo changed, save your review and start a new table.")
         }};
+        Grid Score(string name, string points, string measure, bool header = false) => RustyUi.Cells(
+            (RustyUi.Cell(name, muted: header), 1.25), (RustyUi.Cell(points, true, header), .6),
+            (header ? Caption(measure) : Wrapped(measure), 2.6));
         var ranking = new StackPanel { Spacing = 8, Children =
         {
             Heading("How scores work"),
-            Wrapped("Focus · 55 points — Laplacian RMS at up to 960 px. A score below 6 may indicate blur."),
-            Wrapped("Exposure · 20 points — detail outside deep shadows and blown highlights."),
-            Wrapped("Contrast · 15 points — luminance standard deviation, capped at 48."),
-            Wrapped("Resolution · 10 points — square root of pixel count, capped at 12 MP."),
+            Score("Factor", "Pts", "Measure", true),
+            Score("Focus", "55", "Laplacian RMS at up to 960 px. Below 6 may indicate blur."),
+            Score("Exposure", "20", "Detail outside deep shadows and blown highlights."),
+            Score("Contrast", "15", "Luminance standard deviation, capped at 48."),
+            Score("Resolution", "10", "Square root of pixel count, capped at 12 MP."),
             Wrapped("Noise and texture can score highly. Review smooth or deliberately blurred pictures yourself. Stacks compare edge patterns, color, brightness and proportions against one anchor. Exact matches use a whole-file BLAKE3 digest.")
         }};
+        Grid Shortcut(string keys, string action) => RustyUi.Cells((RustyUi.Badge(keys), 1), (Wrapped(action), 1.6));
         var tips = new StackPanel { Spacing = 8, Children =
         {
             Heading("Review shortcuts"),
-            Wrapped("Ctrl+O · Add photos    Ctrl+Shift+O · Add folder    Ctrl+Z · Undo"),
-            Wrapped("Ctrl+F · Find in Light table    Esc · Clear focused search"),
-            Wrapped("← / → · Move between frames    ↑ / ↓ · Move between stacks    P · Pin    Z · Zoom"),
-            Wrapped("K · Keep    X · Pass    U · Clear    Double-click to zoom and drag to pan both images.")
+            Shortcut("Ctrl+O", "Add photos"), Shortcut("Ctrl+Shift+O", "Add a folder"),
+            Shortcut("Ctrl+F / Esc", "Find or clear a search"), Shortcut("Ctrl+Z", "Undo a mark"),
+            Shortcut("← / →", "Previous or next frame"), Shortcut("↑ / ↓", "Previous or next stack"),
+            Shortcut("K / X / U", "Keep, pass or clear"), Shortcut("P", "Pin or release a reference"),
+            Shortcut("Z", "Toggle linked zoom"), Wrapped("Double-click to zoom and drag to pan both images.")
         }};
         var retry = ActionButton("Retry previews", () =>
         {
@@ -312,6 +322,7 @@ public sealed partial class MainWindow
             return Task.CompletedTask;
         });
         Page(3, "Activity", "\uE9D9", new ScrollViewer { Content = new StackPanel
-            { Spacing = 12, Children = { Card(last), Card(ranking), Card(tips) } } }, retry);
+            { Spacing = 12, Padding = new Thickness(0, 0, 6, 0),
+                Children = { Card(last), RustyUi.Pair(Card(ranking), Card(tips), 740, 1.16) } } }, retry);
     }
 }
