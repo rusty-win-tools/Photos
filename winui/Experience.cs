@@ -22,12 +22,10 @@ public sealed partial class MainWindow
     private readonly CheckBox recursive = new() { Content = "Subfolders", IsChecked = true };
     private readonly TextBox search = new() { PlaceholderText = "Search file or path", MaxLength = 260 };
     private readonly DispatcherTimer searchDelay = new() { Interval = TimeSpan.FromMilliseconds(200) };
-    private readonly TextBlock count = Caption("");
-    private readonly TextBlock keeperCount = Caption("");
+    private readonly PageRange range = new(), keptRange = new();
     private readonly TextBlock activity = Wrapped("");
     private readonly TextBlock issues = Wrapped("");
-    private readonly TextBlock empty = Wrapped("Choose files or a folder to start a local light table. Originals stay in place.");
-    private readonly TextBlock noKeepers = Wrapped("Choose a frame in Compare and mark it Keep.");
+    private readonly Border empty = new(), noKeepers = new();
     private readonly GridView gallery = Tiles();
     private readonly GridView keepers = Tiles();
     private readonly CheckBox singles = new() { Content = "Include single photos" };
@@ -41,6 +39,8 @@ public sealed partial class MainWindow
     private readonly Button swap = new() { Content = "Review B" };
     private readonly List<Button> markButtons = [];
     private readonly TextBlock position = Label("Select a photo in Light table.");
+    private readonly Grid compareBody = new();
+    private readonly Border compareEmpty = new();
     private readonly JsonSerializerOptions json = new() { PropertyNameCaseInsensitive = true };
     private Photo[] photos = [];
     private int current = -1, page, gridPage, keptPage;
@@ -50,30 +50,50 @@ public sealed partial class MainWindow
 
     private static ComboBox Menu(string name, int selected, params string[] options)
     {
-        var result = new ComboBox { ItemsSource = options, SelectedIndex = selected, MinWidth = 100 };
+        var result = new ComboBox { ItemsSource = options, SelectedIndex = selected, MinWidth = 0,
+            HorizontalAlignment = HorizontalAlignment.Stretch };
         AutomationProperties.SetName(result, name);
         ToolTipService.SetToolTip(result, name);
         return result;
     }
 
-    private static GridView Tiles() => new()
+    private static GridView Tiles()
     {
-        IsItemClickEnabled = true, SelectionMode = ListViewSelectionMode.None,
-        IsSwipeEnabled = false, Padding = new Thickness(0, 2, 0, 2)
-    };
+        var grid = new GridView
+        {
+            IsItemClickEnabled = true, SelectionMode = ListViewSelectionMode.None,
+            IsSwipeEnabled = false, Padding = new Thickness(0, 2, 4, 2),
+            ItemContainerStyle = new Style(typeof(GridViewItem))
+            {
+                Setters =
+                {
+                    new Setter(Control.HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch),
+                    new Setter(FrameworkElement.MarginProperty, new Thickness(0, 0, 8, 8))
+                }
+            }
+        };
+        void FitTiles()
+        {
+            if (grid.ItemsPanelRoot is not ItemsWrapGrid panel || grid.ActualWidth <= 16) return;
+            double available = grid.ActualWidth - 16;
+            int across = Math.Max(1, (int)(available / 194));
+            panel.ItemWidth = Math.Floor(available / across);
+        }
+        grid.Loaded += (_, _) => FitTiles();
+        grid.SizeChanged += (_, _) => FitTiles();
+        return grid;
+    }
 
     private static TextBlock Wrapped(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap };
 
-    private static StackPanel Bar(params UIElement[] items)
+    private static StackPanel Field(string title, FrameworkElement input)
     {
-        var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        foreach (var item in items) panel.Children.Add(item);
-        return panel;
+        return new StackPanel { Spacing = 4, Children = { Caption(title), input } };
     }
 
     private static Grid Stack(FrameworkElement top, FrameworkElement body, FrameworkElement bottom)
     {
-        var grid = new Grid { RowSpacing = 12 };
+        var grid = new Grid { RowSpacing = 8 };
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         grid.RowDefinitions.Add(new RowDefinition());
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -85,15 +105,30 @@ public sealed partial class MainWindow
         return grid;
     }
 
-    private static Grid Split(FrameworkElement first, FrameworkElement second, double? rightWidth = null)
+    private static Grid Split(FrameworkElement first, FrameworkElement second, bool inspector = false)
     {
-        var layout = new Grid { ColumnSpacing = 12 };
+        var layout = new Grid();
         layout.ColumnDefinitions.Add(new ColumnDefinition());
-        layout.ColumnDefinitions.Add(new ColumnDefinition { Width = rightWidth.HasValue
-            ? new GridLength(rightWidth.Value) : new GridLength(1, GridUnitType.Star) });
-        Grid.SetColumn(second, 1);
+        layout.ColumnDefinitions.Add(new ColumnDefinition());
+        layout.RowDefinitions.Add(new RowDefinition());
+        layout.RowDefinitions.Add(new RowDefinition());
         layout.Children.Add(first);
         layout.Children.Add(second);
+        void Fit()
+        {
+            bool show = second.Visibility == Visibility.Visible;
+            bool stack = show && layout.ActualWidth < 660 && (inspector || layout.ActualHeight > layout.ActualWidth);
+            layout.ColumnSpacing = show && !stack ? 12 : 0;
+            layout.RowSpacing = stack ? 12 : 0;
+            Grid.SetColumn(second, stack ? 0 : 1);
+            Grid.SetRow(second, stack ? 1 : 0);
+            layout.ColumnDefinitions[1].Width = !show || stack ? new GridLength(0) :
+                inspector ? new GridLength(Math.Clamp(layout.ActualWidth * .3, 268, 320)) : new GridLength(1, GridUnitType.Star);
+            layout.RowDefinitions[1].Height = stack ? new GridLength(inspector ? .65 : 1, GridUnitType.Star) : new GridLength(0);
+        }
+        Fit();
+        second.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => Fit());
+        layout.SizeChanged += (_, _) => Fit();
         return layout;
     }
 
@@ -169,7 +204,12 @@ public sealed partial class MainWindow
         AutomationProperties.SetName(search, "Search photos by file name or path");
         AutomationProperties.SetName(gallery, "Photo stacks");
         AutomationProperties.SetName(keepers, "Kept frames");
-        var toolbar = Row(Bar(mode, filter, sort), search, Bar(ButtonFor("Find", FilterAsync), ButtonFor("Show all", ShowAllAsync)));
+        ToolTipService.SetToolTip(search, "Find by file name or path (Ctrl+F)");
+        var choices = RustyUi.Cells((Field("Similarity", mode), 1), (Field("Filter", filter), 1.18), (Field("Sort by", sort), 1));
+        var find = IconButton("\uE721", "Find photos (Enter)");
+        find.Click += async (_, _) => await GuardAsync(() => RunAsync(FilterAsync));
+        var lookup = Row(find, search, ButtonFor("Show all", ShowAllAsync));
+        var toolbar = RustyUi.Pair(choices, Field("File or path", lookup), 748, 1.25);
         search.TextChanged += (_, _) =>
         {
             searchDelay.Stop();
@@ -204,10 +244,15 @@ public sealed partial class MainWindow
                 }
             };
         }
-        var table = Stack(new StackPanel { Spacing = 8, Children = { toolbar, tableStatus, reviewProgress } },
-            GalleryWithHint(gallery, empty), Pager(false));
+        tableStatus.VerticalAlignment = VerticalAlignment.Center;
+        var progress = RustyUi.Cells((tableStatus, 2.5), (reviewProgress, 1));
+        var filters = Card(new StackPanel { Spacing = 8, Children = { toolbar, progress } });
+        filters.Padding = new Thickness(12, 8, 12, 8);
+        var table = Stack(filters, GalleryWithHint(gallery, empty), Pager(false));
         var files = ButtonFor("Add photos", AddFilesAsync, true);
         var folder = ButtonFor("Add folder", AddFolderAsync);
+        ToolTipService.SetToolTip(files, "Add photos (Ctrl+O)");
+        ToolTipService.SetToolTip(folder, "Add a folder (Ctrl+Shift+O)");
         var reset = ButtonFor("New table", async () =>
         {
             if (photos.Length > 0 && !await ConfirmAsync("Clear the table?", "Unsaved marks will be lost. No source files will change.", "Clear table")) return;
@@ -228,7 +273,7 @@ public sealed partial class MainWindow
             filter.SelectedIndex = 0;
             await UpdateAsync(new { op = "reset" });
         });
-        Page(0, "Light table", "\uE91B", table, Bar(recursive, reset, folder, files));
+        Page(0, "Light table", "\uE91B", table, RustyUi.Toolbar(reset, recursive, folder, files));
         BuildCompare();
         BuildKeepers();
         BuildActivity();
@@ -239,24 +284,47 @@ public sealed partial class MainWindow
         };
     }
 
-    private static Grid GalleryWithHint(GridView grid, TextBlock hint)
+    private static Grid GalleryWithHint(GridView grid, Border hint)
     {
+        hint.MaxWidth = 470;
         hint.HorizontalAlignment = HorizontalAlignment.Center;
         hint.VerticalAlignment = VerticalAlignment.Center;
         return new Grid { Children = { grid, hint } };
     }
 
+    private sealed class PageRange
+    {
+        public readonly Button Back = IconButton("\uE76B", "Previous page");
+        public readonly Button Next = IconButton("\uE76C", "Next page");
+        public readonly TextBlock Label = Caption("");
+
+        public void Show(int index, int pages, int total, bool dirty)
+        {
+            Back.IsEnabled = index > 0;
+            Next.IsEnabled = index + 1 < pages;
+            Back.Visibility = Next.Visibility = ShowIf(pages > 1);
+            int start = index * PageSize;
+            Label.Text = pages > 1 ? $"Page {index + 1} of {pages}  ·  {start + 1}–{Math.Min(total, start + PageSize)} of {total}" :
+                total == 0 ? "" : total == 1 ? "1 photo shown" : $"{total} photos shown";
+            if (dirty) Label.Text += (total > 0 ? "  ·  " : "") + "Unsaved marks";
+            Label.Visibility = ShowIf(dirty || total > 0);
+        }
+    }
+
     private FrameworkElement Pager(bool kept)
     {
-        Button Step(string text, int delta) => ButtonFor(text, async () =>
+        var controls = kept ? keptRange : range;
+        Task Step(int delta) => GuardAsync(() => RunAsync(async () =>
         {
             if (kept) keptPage += delta;
             else gridPage += delta;
             await FillGridAsync(kept);
-        });
-        var label = kept ? keeperCount : count;
-        label.VerticalAlignment = VerticalAlignment.Center;
-        return Row(Step("Previous", -1), label, Step("Next", 1));
+        }));
+        controls.Back.Click += async (_, _) => await Step(-1);
+        controls.Next.Click += async (_, _) => await Step(1);
+        controls.Label.VerticalAlignment = VerticalAlignment.Center;
+        controls.Label.TextAlignment = TextAlignment.Center;
+        return Row(controls.Back, controls.Label, controls.Next);
     }
 
     private async Task AddFilesAsync()
@@ -314,11 +382,16 @@ public sealed partial class MainWindow
         int pending = photos.Count(p => p.Pick == "Unmarked");
         var kept = photos.Where(p => p.Pick == "Keep").ToArray();
         keepTotal.Text = $"{kept.Length} kept · {kept.Sum(p => p.Bytes) / 1048576d:N2} MiB";
-        tableStatus.Text = $"{photos.Length} photos · {result.GetProperty("stacks")} stacks · {kept.Length} kept · {pending} unmarked";
+        tableStatus.Text = photos.Length == 0 ? "Add photos to start a review." :
+            $"{photos.Length} photos · {result.GetProperty("stacks")} stacks · {kept.Length} kept · {pending} unmarked";
+        ToolTipService.SetToolTip(tableStatus, tableStatus.Text);
         reviewProgress.Value = photos.Length == 0 ? 0 : (photos.Length - pending) * 100d / photos.Length;
+        reviewProgress.Visibility = ShowIf(photos.Length > 0);
+        ToolTipService.SetToolTip(reviewProgress, $"{photos.Length - pending} of {photos.Length} marked");
         activity.Text = summary.Length == 0 ? "Nothing imported yet." : summary;
         issueCount.Text = failed == 0 ? "No issues reported." : $"{failed} issues · first {result.GetProperty("issues").GetArrayLength()} shown";
         issues.Text = string.Join("\n", result.GetProperty("issues").EnumerateArray().Select(v => v.GetString()));
+        issues.Visibility = ShowIf(issues.Text.Length > 0);
         if (report && summary.Length > 0)
             Notify(failed == 0 ? summary : $"{summary} · {failed} issues. See Activity for details.",
                 failed > 0 ? InfoBarSeverity.Warning : cancelRequested ? InfoBarSeverity.Informational : InfoBarSeverity.Success);
@@ -389,36 +462,45 @@ public sealed partial class MainWindow
         int index = Math.Clamp(kept ? keptPage : gridPage, 0, pages - 1);
         if (kept) keptPage = index;
         else gridPage = index;
-        int totalKept = photos.Count(p => p.Pick == "Keep");
-        string note = dirty ? " · Unsaved marks" : "";
-        (kept ? keeperCount : count).Text = $"Page {index + 1} of {pages}  ·  {items.Length} shown  ·  {totalKept} kept{note}";
-        if (!kept) hint.Text = photos.Length > 0 ? "No matches. Change your search or filter." :
-            "Drop photos or folders here, or choose Add photos. Originals stay in place.";
+        (kept ? keptRange : range).Show(index, pages, items.Length, dirty);
         grid.Items.Clear();
         hint.Visibility = ShowIf(items.Length == 0);
-        if (items.Length == 0) return;
+        if (items.Length == 0)
+        {
+            hint.Child = kept ? RustyUi.Empty("\uE734", "No keepers yet",
+                "Mark a frame Keep in Compare, or pick top scores and review the suggestions here.") :
+                photos.Length > 0 ? RustyUi.Empty("\uE721", "No matching photos",
+                    "Change the filter or choose Show all to clear your search.") :
+                RustyUi.Empty("\uE91B", "Start a light table",
+                    "Drop local photos or folders here. Open a frame to compare it with its stack. Originals stay in place.");
+            return;
+        }
         var visible = items.Skip(index * PageSize).Take(PageSize).ToArray();
         var thumbs = await CallAsync(new { op = "thumbnails", ids = visible.Select(p => p.Id).ToArray() });
         for (int i = 0; i < visible.Length; i++)
         {
             if (revision != gridRevision || hostClosing) return;
             var photo = visible[i];
-            var image = new Image { Height = 116, Stretch = Stretch.Uniform, Source = await BitmapAsync(thumbs[i]) };
+            var image = new Image { Height = 132, Stretch = Stretch.Uniform, Source = await BitmapAsync(thumbs[i]) };
             if (revision != gridRevision || hostClosing) return;
             var tags = photo.Soft ? " · Soft" : "";
             if (photo.Exact > 1) tags += $" · {photo.Exact} exact";
             string dimensions = $"{photo.Width} × {photo.Height}";
             if (kept) dimensions += $" · {photo.Bytes / 1024d:N0} KB";
-            var tile = Card(new StackPanel { Spacing = 5, Children =
+            var preview = RustyUi.Inset(image);
+            preview.Padding = new Thickness(0);
+            var details = RustyUi.Cells((RustyUi.Cell($"Stack {photo.Stack} · {photo.Rank}/{photo.Count}", muted: true), 2),
+                (RustyUi.Cell($"{photo.Score} pts", true), 1));
+            var pick = photo.Id == pinned ? $"Pinned · {photo.Pick}" : photo.Pick;
+            var tile = Card(new StackPanel { Spacing = 4, Children =
             {
-                image, Label(photo.Name), Caption($"Stack {photo.Stack} · {photo.Rank}/{photo.Count} · {photo.Score} pts"),
-                Caption(dimensions), Caption(photo.Pick + tags)
+                preview, RustyUi.Cell(photo.Name), details, RustyUi.Cell(dimensions, muted: true),
+                RustyUi.Cell(pick + tags, muted: photo.Pick == "Unmarked" && photo.Id != pinned)
             }});
-            tile.Width = 196;
             tile.Tag = photo.Id;
-            tile.Padding = new Thickness(10);
+            tile.Padding = new Thickness(current == photo.Id ? 6 : 8);
             if (current == photo.Id) tile.BorderThickness = new Thickness(3);
-            AutomationProperties.SetName(tile, $"{photo.Name}, {photo.Pick}{tags}, {dimensions}, score {photo.Score}. Compare");
+            AutomationProperties.SetName(tile, $"{photo.Name}, {pick}{tags}, {dimensions}, stack {photo.Stack}, score {photo.Score}. Compare");
             ToolTipService.SetToolTip(tile, $"{photo.Path}\n{photo.Pick}{tags} · Right-click to mark or pin.");
             tile.ContextFlyout = PhotoCommands(photo.Id);
             grid.Items.Add(tile);
@@ -430,33 +512,90 @@ public sealed partial class MainWindow
         public Image Image { get; } = new() { Stretch = Stretch.Uniform };
         public ScrollViewer View { get; } = new() { ZoomMode = ZoomMode.Enabled, MinZoomFactor = 1, MaxZoomFactor = 10,
             HorizontalScrollMode = ScrollMode.Enabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto };
-        public TextBlock Title { get; } = Label("");
         public TextBlock Hint { get; } = Wrapped("");
-        public TextBlock Detail { get; } = Wrapped("");
         public Border Body { get; }
         public int? Loaded { get; set; }
+        private readonly Border role = new(), detail = new();
+        private readonly TextBlock title = Label(""), mark = Caption("");
+        private readonly Button inspect = IconButton("\uE946", "Photo dimensions and scores");
+        private Photo? metadata;
 
         public PhotoPane(string name)
         {
             AutomationProperties.SetName(Image, name);
+            AutomationProperties.SetName(View, name + ", linked zoom");
             View.Content = Image;
             View.SizeChanged += (_, _) => { Image.Width = View.ActualWidth; Image.Height = View.ActualHeight; };
             Hint.VerticalAlignment = VerticalAlignment.Center;
-            Body = Card(Stack(Title, new Grid { Children = { View, Hint } }, Detail));
+            Hint.HorizontalAlignment = HorizontalAlignment.Center;
+            Hint.Margin = new Thickness(12);
+            Hint.IsHitTestVisible = false;
+            mark.VerticalAlignment = VerticalAlignment.Center;
+            var heading = Row(role, title, new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { mark, inspect } });
+            var board = RustyUi.Inset(new Grid { Children = { View, Hint } });
+            board.Padding = new Thickness(0);
+            Body = Card(Stack(heading, board, detail));
+            Body.Padding = new Thickness(10);
+            Body.SizeChanged += (_, _) => Fit();
+            var flyout = new Flyout();
+            flyout.Opening += (_, _) =>
+            {
+                if (metadata != null) flyout.Content = Readings(metadata);
+            };
+            inspect.Flyout = flyout;
+        }
+
+        private static StackPanel Readings(Photo photo)
+        {
+            Grid Values(string focus, string contrast, string clipped, bool header) => RustyUi.Cells(
+                (RustyUi.Cell(focus, true, header), 1.2), (RustyUi.Cell(contrast, true, header), 1),
+                (RustyUi.Cell(clipped, true, header), 1));
+            var rows = new StackPanel { Spacing = 3, Children =
+            {
+                RustyUi.Cells((RustyUi.Cell($"{photo.Width} × {photo.Height}", true), 1.5),
+                    (RustyUi.Cell($"{photo.Bytes / 1024d:N0} KB", true), 1.25), (RustyUi.Cell($"{photo.Score}/100", true), 1)),
+                Values(photo.Soft ? "Focus · soft" : "Focus", "Contrast", "Clipped", true),
+                Values($"{photo.Focus:F1}", $"{photo.Contrast:F1}", $"{photo.Clipped:P1}", false)
+            }};
+            AutomationProperties.SetName(rows, $"{photo.Width} by {photo.Height}, score {photo.Score} of 100, " +
+                $"focus {photo.Focus:F1}, contrast {photo.Contrast:F1}, clipped {photo.Clipped:P1}");
+            return rows;
+        }
+
+        private void Fit()
+        {
+            bool compact = Body.ActualHeight < 290 || Body.ActualWidth < 310;
+            detail.Visibility = ShowIf(metadata != null && !compact);
+            inspect.Visibility = ShowIf(metadata != null && compact);
+        }
+
+        public void Describe(Photo? photo, string prefix)
+        {
+            metadata = photo;
+            role.Child = RustyUi.Badge(prefix);
+            title.Text = photo?.Name ?? "";
+            ToolTipService.SetToolTip(title, photo?.Path);
+            mark.Text = photo?.Pick ?? "";
+            detail.Child = photo == null ? null : Readings(photo);
+            Fit();
         }
     }
 
     private void BuildCompare()
     {
-        foreach (var (caption, pick) in new[] { ("Keep", "Keep"), ("Pass", "Pass"), ("Clear", "Unmarked") })
+        foreach (var (caption, pick, key) in new[] { ("Keep", "Keep", "K"), ("Pass", "Pass", "X"), ("Clear", "Unmarked", "U") })
         {
             var button = new Button { Content = caption };
+            ToolTipService.SetToolTip(button, $"{caption} ({key})");
             if (pick == "Keep") button.Style = StyleFor("AccentButtonStyle");
             button.Click += async (_, _) => await GuardAsync(() => RunAsync(() => DecideAsync(pick)));
             markButtons.Add(button);
         }
         pin.Click += async (_, _) => await GuardAsync(() => RunAsync(TogglePinAsync));
         swap.Click += async (_, _) => await GuardAsync(() => RunAsync(ReviewReferenceAsync));
+        ToolTipService.SetToolTip(pin, "Pin or release a reference (P)");
+        ToolTipService.SetToolTip(swap, "Make the reference the current photo");
+        ToolTipService.SetToolTip(advance, "Advance to the next photo after Keep or Pass");
         void Sync(ScrollViewer origin, ScrollViewer other)
         {
             if (refreshing || other.ActualWidth <= 0) return;
@@ -481,10 +620,13 @@ public sealed partial class MainWindow
         var nextStack = IconButton("\uE74B", "Next stack (Down)");
         previousStack.Click += async (_, _) => await GuardAsync(() => RunAsync(() => MoveStackAsync(-1)));
         nextStack.Click += async (_, _) => await GuardAsync(() => RunAsync(() => MoveStackAsync(1)));
-        var previous = ButtonFor("Previous", () => MoveAsync(-1));
-        var next = ButtonFor("Next", () => MoveAsync(1));
+        var previous = IconButton("\uE76B", "Previous photo (Left)");
+        var next = IconButton("\uE76C", "Next photo (Right)");
+        previous.Click += async (_, _) => await GuardAsync(() => RunAsync(() => MoveAsync(-1)));
+        next.Click += async (_, _) => await GuardAsync(() => RunAsync(() => MoveAsync(1)));
+        position.TextAlignment = TextAlignment.Center;
         var top = Row(previous, position, next);
-        var lower = Row(Bar(markButtons[0], markButtons[1], markButtons[2], UndoButton(), advance), Caption(""), Bar(pin, swap));
+        var lower = RustyUi.Toolbar(markButtons[0], markButtons[1], markButtons[2], UndoButton(), advance, pin, swap);
         film.Content = strip;
         AutomationProperties.SetName(film, "Browse all frames in stack order");
         film.ViewChanged += async (_, args) =>
@@ -493,8 +635,13 @@ public sealed partial class MainWindow
                 await GuardAsync(() => FillStripAsync(false));
         };
         var bottom = new StackPanel { Spacing = 6, Children = { film, lower } };
-        comparison = Split(left.Body, right.Body);
-        Page(1, "Compare", "\uE7F4", Stack(top, comparison, bottom), Bar(previousStack, nextStack, zoom, zoomLevel, ActionButton("Light table", () =>
+        compareBody.Children.Add(Stack(top, Split(left.Body, right.Body), bottom));
+        compareEmpty.Child = RustyUi.Empty("\uE7F4", "Choose a photo to compare",
+            "Drop photos here or open a frame in Light table. Pin a reference with P and zoom both images with Z.");
+        compareEmpty.MaxWidth = 480;
+        compareEmpty.VerticalAlignment = VerticalAlignment.Center;
+        Page(1, "Compare", "\uE7F4", new Grid { Children = { compareBody, compareEmpty } },
+            RustyUi.Toolbar(previousStack, nextStack, zoom, zoomLevel, ActionButton("Light table", () =>
         {
             GoTo(0);
             return Task.CompletedTask;
@@ -511,19 +658,14 @@ public sealed partial class MainWindow
 
     private async Task ShowPhotoAsync(PhotoPane pane, Photo? photo, string prefix)
     {
+        pane.Describe(photo, prefix);
         if (photo == null)
         {
             pane.Image.Source = null;
-            pane.Title.Text = prefix;
-            pane.Detail.Text = "";
             pane.Hint.Text = photos.Length == 0 ? "Add photos in Light table." : "No other frame in this stack. Pin A and browse to compare across stacks.";
             pane.Loaded = null;
             return;
         }
-        pane.Title.Text = $"{prefix} · {photo.Name} · {photo.Pick}";
-        ToolTipService.SetToolTip(pane.Title, photo.Path);
-        pane.Detail.Text = $"{photo.Width} × {photo.Height}  ·  {photo.Score}/100  ·  {photo.Bytes / 1024d:N0} KB\n" +
-            $"Focus {photo.Focus:F1}{(photo.Soft ? " (soft)" : "")}  ·  Contrast {photo.Contrast:F1}  ·  Clipped {photo.Clipped:P1}";
         if (pane.Loaded == photo.Id) return;
         pane.Loaded = null;
         pane.Image.Source = null;
@@ -548,10 +690,12 @@ public sealed partial class MainWindow
         var b = pinned.HasValue && pinned != current ? photos.FirstOrDefault(p => p.Id == pinned) :
             photos.FirstOrDefault(p => p.Stack == a?.Stack && p.Id != current);
         reference = b?.Id;
+        compareBody.Visibility = ShowIf(a != null);
+        compareEmpty.Visibility = ShowIf(a == null);
         right.Body.Visibility = ShowIf(b != null);
-        if (comparison != null) comparison.ColumnDefinitions[1].Width = b == null ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
         position.Text = a == null ? "Select a photo in Light table." :
             $"Stack {a.Stack} of {photos[^1].Stack} · Frame {a.Rank} of {a.Count} · {a.Exact} exact {(a.Exact == 1 ? "file" : "files")}";
+        ToolTipService.SetToolTip(position, position.Text);
         refreshing = true;
         try
         {
@@ -588,21 +732,27 @@ public sealed partial class MainWindow
             if (await OpenFileAsync(".json") is not string path) return;
             await RestoreAsync(path);
         });
-        var rail = new StackPanel { Spacing = 10, Children = {
-            Heading("Suggestions"), singles, Bar(suggest, UndoButton()),
-            ButtonFor("Clear marks", async () =>
-            {
-                if (await ConfirmAsync("Clear all marks?", "Remove Keep and Pass marks from the whole table. You can undo this change.", "Clear marks"))
-                    await UpdateAsync(new { op = "clear_marks" });
-            }),
-            Caption("Focus below 6 is flagged, not rejected."),
-            Heading("Export"), Wrapped("Copies retain original metadata, including location. Sheets include file names. Existing files get a numbered suffix."),
+        var clear = ButtonFor("Clear marks", async () =>
+        {
+            if (await ConfirmAsync("Clear all marks?", "Remove Keep and Pass marks from the whole table. You can undo this change.", "Clear marks"))
+                await UpdateAsync(new { op = "clear_marks" });
+        });
+        var suggestions = Card(new StackPanel { Spacing = 8, Children =
+        {
+            Heading("Suggestions"), Wrapped("Pick one frame in each unmarked stack. A focus score below 6 is a flag, not a rejection."),
+            singles, suggest, RustyUi.Toolbar(UndoButton(), clear)
+        }});
+        var export = Card(new StackPanel { Spacing = 8, Children =
+        {
+            Heading("Export"), Wrapped("Copies retain original metadata, including location."),
             ButtonFor("Copy verified originals", () => ExportAsync(false), true),
-            columns, ButtonFor("Make JPEG sheets", () => ExportAsync(true)),
-            Wrapped("Five rows per sheet. Check Activity after copying or exporting.")
-        }};
+            Field("Contact sheet", columns), ButtonFor("Make JPEG sheets", () => ExportAsync(true)),
+            Wrapped("Sheets include file names and five rows each. Existing files get a numbered suffix. Check Activity for results.")
+        }});
+        var rail = new ScrollViewer { Padding = new Thickness(0, 0, 6, 0),
+            Content = new StackPanel { Spacing = 12, Children = { suggestions, export } } };
         var board = Stack(keepTotal, GalleryWithHint(keepers, noKeepers), Pager(true));
-        Page(2, "Keepers", "\uE734", Split(board, new ScrollViewer { Content = Card(rail) }, 270), Bar(save, restore));
+        Page(2, "Keepers", "\uE734", Split(board, rail, inspector: true), RustyUi.Toolbar(save, restore));
     }
 
     private async Task ExportAsync(bool sheets)
